@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: com.firewatch.FireDetectionParserTest
+-------------------------------------------------------------------------------
+Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.989 s -- in com.firewatch.FireDetectionParserTest

@@ -1,0 +1,124 @@
+.fire-map .leaflet-tile-pane img {
+  filter: brightness(.62) invert(1) hue-rotate(180deg) saturate(.58) contrast(.92);
+}
+
+.marker-cluster {
+  background: #ff713852;
+  border: 1px solid #ff8c5e99;
+  color: #fff;
+}
+
+.marker-cluster div {
+  background: #d95832e8;
+  color: #fff;
+  font: 600 11px 'DM Mono', monospace;
+}
+
+.filter-pop-wrap {
+  position: relative;
+}
+
+.table-filter-menu {
+  position: absolute;
+  z-index: 20;
+  right: 0;
+  top: calc(100% + 7px);
+  width: 190px;
+  padding: 11px;
+  border: 1px solid #304057;
+  border-radius: 7px;
+  background: #111c2b;
+  box-shadow: 0 12px 30px #0008;
+}
+
+.table-filter-menu label {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 9px;
+  color: #8997aa;
+  font-size: 9px;
+}
+
+.table-filter-menu select {
+  height: 29px;
+  border: 1px solid #2b394b;
+  border-radius: 5px;
+  background: #0d1623;
+  color: #dce3eb;
+  padding: 0 7px;
+  font-size: 10px;
+}
+
+.table-filter-menu button {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: #ff9b74;
+  padding: 5px 0 1px;
+  text-align: left;
+  font-size: 9px;
+}
+
+.demo-badge.live-badge {
+  color: #77e0b8;
+  border-color: #367c6759;
+  background: #57e3b00c;
+}
+
+.demo-badge.live-badge > span {
+  background: #57e3b0;
+  box-shadow: 0 0 7px #57e3b088;
+}
+
+.data-state {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: -8px 0 14px;
+  padding: 10px 12px;
+  border: 1px solid #314054;
+  border-radius: 6px;
+  background: #101a27;
+  color: #aab6c6;
+  font-size: 10px;
+}
+
+.data-state > span:nth-child(2) {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+}
+
+.data-state b {
+  color: #dfe6ee;
+  font-weight: 600;
+}
+
+.data-state small {
+  color: #94a1b2;
+  font-size: 9px;
+}
+
+.data-state.demo-state {
+  border-color: #75452f66;
+  background: #ff71380b;
+}
+
+.data-state.error-state {
+  border-color: #78403975;
+  background: #351c1c80;
+}
+
+.map-empty {
+  position: absolute;
+  z-index: 420;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  padding: 10px 13px;
+  border: 1px solid #39485c;
+  border-radius: 6px;
+  background: #111c2bea;
+  color: #d0dae5;
+  font-size: 10px;
+  pointer-events: none;
+}

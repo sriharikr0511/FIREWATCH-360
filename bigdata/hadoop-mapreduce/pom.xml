@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.firewatch</groupId>
+  <artifactId>firewatch-hadoop-mapreduce</artifactId>
+  <version>1.0.0</version>
+  <name>FIREWATCH 360 Hadoop MapReduce analytics</name>
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <hadoop.version>3.5.0</hadoop.version>
+    <commons.csv.version>1.14.1</commons.csv.version>
+    <commons.io.version>2.19.0</commons.io.version>
+    <junit.version>5.11.4</junit.version>
+  </properties>
+  <!-- Pin one modern Commons IO version for Hadoop and Commons CSV. Without
+       dependency management, the Hadoop client selects 2.16.1 in Surefire,
+       while Commons CSV 1.14.1 uses UnsynchronizedBufferedReader added later. -->
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>commons-io</groupId><artifactId>commons-io</artifactId>
+        <version>${commons.io.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+  <dependencies>
+    <dependency>
+      <groupId>org.apache.hadoop</groupId><artifactId>hadoop-common</artifactId>
+      <version>${hadoop.version}</version><scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.hadoop</groupId><artifactId>hadoop-mapreduce-client-core</artifactId>
+      <version>${hadoop.version}</version><scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.hadoop</groupId><artifactId>hadoop-mapreduce-client-jobclient</artifactId>
+      <version>${hadoop.version}</version><scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.commons</groupId><artifactId>commons-csv</artifactId>
+      <version>${commons.csv.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>commons-io</groupId><artifactId>commons-io</artifactId>
+      <version>${commons.io.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId>
+      <version>${junit.version}</version><scope>test</scope>
+    </dependency>
+  </dependencies>
+  <build>
+    <finalName>firewatch-hadoop-mapreduce-${project.version}</finalName>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version>
+        <configuration><release>${maven.compiler.release}</release></configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version>
+        <configuration><useModulePath>false</useModulePath></configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId><artifactId>maven-shade-plugin</artifactId><version>3.6.0</version>
+        <executions><execution><phase>package</phase><goals><goal>shade</goal></goals><configuration>
+          <artifactSet><includes>
+            <include>org.apache.commons:commons-csv</include>
+            <include>commons-io:commons-io</include>
+          </includes></artifactSet>
+          <transformers><transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+            <mainClass>com.firewatch.FirewatchDriver</mainClass>
+          </transformer></transformers>
+          <shadedArtifactAttached>true</shadedArtifactAttached><shadedClassifierName>shaded</shadedClassifierName>
+        </configuration></execution></executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

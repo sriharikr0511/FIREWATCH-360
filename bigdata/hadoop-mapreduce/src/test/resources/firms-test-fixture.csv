@@ -1,0 +1,6 @@
+# TEST FIXTURE ONLY — synthetic rows for parser and MapReduce unit tests; not NASA data.
+id,latitude,longitude,acq_date,acq_time,source,confidence,frp,daynight
+TEST-001,13.25,77.75,2026-01-02,1305,VIIRS_NOAA20_NRT,h,10.0,D
+TEST-002,-0.25,-78.25,2026-01-02,0007,VIIRS_NOAA21_NRT,nominal,20.0,N
+TEST-003,91.0,10.0,2026-01-02,1010,VIIRS_SNPP_NRT,high,5.0,D
+TEST-004,1.5,2.5,2026-01-02,2359,VIIRS_SNPP_NRT,,bad,D
