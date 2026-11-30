@@ -1,7 +1,9 @@
+import asyncio
 import importlib.util
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -65,6 +67,40 @@ def test_ingestion_count_is_kept_when_a_downstream_stage_fails(monkeypatch, tmp_
     pipeline_orchestrator._stage(run["run_id"], "nasa_ingestion", "SUCCEEDED", record_count=42)
 
     assert pipeline_orchestrator.get_run(run["run_id"])["input_record_count"] == 42
+
+
+@pytest.mark.parametrize("parallel", ["true", "false"])
+def test_each_batch_stage_is_timed_when_it_finishes(monkeypatch, tmp_path, parallel):
+    root = tmp_path / "pipeline"
+    monkeypatch.setattr(pipeline_orchestrator, "DATA_ROOT", root)
+    monkeypatch.setattr(pipeline_orchestrator, "MANIFEST", root / "manifest.json")
+    monkeypatch.setattr(pipeline_orchestrator, "LOCK", root / "pipeline.lock")
+    monkeypatch.setenv("FIREWATCH_PARALLEL_BRANCHES", parallel)
+    seconds = {"hdfs": 0, "mapreduce": 0.05, "pig": 0.6, "spark": 0}
+    during_pig = {}
+
+    def command(run_id, name, script, args=None, **kwargs):
+        pipeline_orchestrator._stage(run_id, name, "RUNNING")
+        time.sleep(seconds[name])
+        if name == "pig":
+            during_pig.update(pipeline_orchestrator.get_run(run_id))
+        return {"files_discovered": 1}
+
+    class Ingestion:
+        async def run_collection(self, **kwargs):
+            return {"status": "success", "inserted_count": 1}
+
+    monkeypatch.setattr(pipeline_orchestrator, "_command", command)
+    pipeline_orchestrator.create_run("run-timing")
+    asyncio.run(pipeline_orchestrator.execute("run-timing", Ingestion()))
+
+    run = pipeline_orchestrator.get_run("run-timing")
+    assert run["overall_status"] == "SUCCESS"
+    assert run["stages"]["mapreduce"]["duration_seconds"] < 0.4
+    assert run["stages"]["pig"]["duration_seconds"] >= 0.55
+    # MapReduce is recorded while Pig is still going, and Pig stays the current stage.
+    assert during_pig["stages"]["mapreduce"]["status"] == "SUCCEEDED"
+    assert during_pig["current_stage"] == "PIG"
 
 
 def test_hdfs_upload_error_includes_command_stderr(monkeypatch, tmp_path, capsys):

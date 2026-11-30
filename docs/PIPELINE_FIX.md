@@ -78,7 +78,7 @@ On Windows, `scripts/start-presentation.ps1` checks Hadoop and then starts the b
 All five stages succeeded in real runs with live NASA data, using Hadoop 3.5.0, Pig 0.18.0 and Spark 4.3.0. On a clean copy of the commit, 56 Python tests and 7 Java tests passed, and the dashboard built.
 
 - A full run takes minutes, not seconds: 15 to 22 minutes on the test laptop.
-- The dashboard's MapReduce stage time includes waiting for Pig. In one-after-the-other mode it includes Pig's whole run.
+- Runs recorded before the stage timing fix show a MapReduce time on the dashboard that includes waiting for Pig. Later runs time each stage when it finishes.
 - Anomaly results show "insufficient baseline" until there are 7 days of data.
 - One backend test fails on a machine that already has pipeline results, because it expects none.
 - The fix has been tested on one machine only.

@@ -239,6 +239,11 @@ def _stage(run_id: str, name: str, status: str, **details: Any) -> None:
                 stage["duration_seconds"] = round((now - datetime.fromisoformat(stage["start_time"])).total_seconds(), 3)
             except (KeyError, ValueError):
                 stage["duration_seconds"] = None
+        if status != "RUNNING":
+            # One branch finishing must not hide another that is still working.
+            running = [other for other, value in run["stages"].items() if value.get("status") == "RUNNING"]
+            if running:
+                run["current_stage"] = running[-1].upper()
     _update(run_id, apply)
 
 
@@ -456,12 +461,28 @@ async def execute(run_id: str, ingestion_service: IngestionService) -> None:
         wait_for_cluster = get_run(run_id)["stages"]["hdfs"]["status"] == "REUSED"
         upload_counts = ["--uploaded-files", str(uploaded.get("files_uploaded", 0)),
                          "--uploaded-records", str(uploaded.get("records_uploaded", 0))]
-        mapreduce_task = None if mapreduce_reused else asyncio.to_thread(
-            _command, run_id, "mapreduce", ROOT / "bigdata" / "hadoop-mapreduce" / "scripts" / "run_mapreduce.py",
-            upload_counts, wait_for_cluster=wait_for_cluster)
-        pig_task = None if pig_reused else asyncio.to_thread(
-            _command, run_id, "pig", ROOT / "bigdata" / "pig" / "runner" / "run_pig_pipeline.py",
-            wait_for_cluster=wait_for_cluster)
+
+        def record_mapreduce(mr: dict[str, Any]) -> None:
+            _stage(run_id, "mapreduce", "SUCCEEDED", result=mr, technology_run_id=mr.get("run_id"), input_path=mr.get("input_path"),
+                   output_path={name: job.get("hdfs_output") for name, job in mr.get("jobs", {}).items()}, software_version=mr.get("hadoop_version"),
+                   manifest_path=str(BACKEND_ROOT / "data" / "hadoop" / "run-manifest.json"), record_count=mr.get("output_records"))
+            _update(run_id, lambda run: run["stages"]["hdfs"].update(software_version=mr.get("hadoop_version")))
+
+        def record_pig(pig: dict[str, Any]) -> None:
+            _stage(run_id, "pig", "SUCCEEDED", result=pig, technology_run_id=pig.get("run_id"), input_path=pig.get("input_hdfs_path"),
+                   output_path=pig.get("output_hdfs_path"), software_version=pig.get("pig_version"),
+                   manifest_path=str(BACKEND_ROOT / "data" / "pig" / "run-manifest.json"), record_count=pig.get("valid_record_count"))
+            if not get_run(run_id)["stages"]["hdfs"].get("software_version"):
+                _update(run_id, lambda run: run["stages"]["hdfs"].update(software_version=pig.get("hadoop_version")))
+
+        async def run_branch(name: str, script: Path, record, args: list[str] | None = None) -> None:
+            # Recorded as soon as this branch ends, so its time excludes the other one.
+            record(await asyncio.to_thread(_command, run_id, name, script, args, wait_for_cluster=wait_for_cluster))
+
+        mapreduce_task = None if mapreduce_reused else run_branch(
+            "mapreduce", ROOT / "bigdata" / "hadoop-mapreduce" / "scripts" / "run_mapreduce.py", record_mapreduce, upload_counts)
+        pig_task = None if pig_reused else run_branch(
+            "pig", ROOT / "bigdata" / "pig" / "runner" / "run_pig_pipeline.py", record_pig)
         branches = [task for task in (mapreduce_task, pig_task) if task]
         # On a machine short of memory the two branches slow each other down more
         # than they save, so they can be run one after the other.
@@ -470,29 +491,13 @@ async def execute(run_id: str, ingestion_service: IngestionService) -> None:
         else:
             outcomes = await asyncio.gather(*branches, return_exceptions=True)
         outcome_iter = iter(outcomes)
-        mr = get_run(run_id)["stages"]["mapreduce"].get("result", {}) if mapreduce_reused else next(outcome_iter)
-        pig = get_run(run_id)["stages"]["pig"].get("result", {}) if pig_reused else next(outcome_iter)
-        mapreduce_ok = mapreduce_reused
-        if not mapreduce_reused:
-            if isinstance(mr, BaseException):
-                _update(run_id, lambda run: run["error_details"].append({"stage": "mapreduce", "error": _safe(str(mr))}))
-            else:
-                _stage(run_id, "mapreduce", "SUCCEEDED", result=mr, technology_run_id=mr.get("run_id"), input_path=mr.get("input_path"),
-                       output_path={name: job.get("hdfs_output") for name, job in mr.get("jobs", {}).items()}, software_version=mr.get("hadoop_version"),
-                       manifest_path=str(BACKEND_ROOT / "data" / "hadoop" / "run-manifest.json"), record_count=mr.get("output_records"))
-                mapreduce_ok = True
-                _update(run_id, lambda run: run["stages"]["hdfs"].update(software_version=mr.get("hadoop_version")))
-        pig_ok = pig_reused
-        if not pig_reused:
-            if isinstance(pig, BaseException):
-                _update(run_id, lambda run: run["error_details"].append({"stage": "pig", "error": _safe(str(pig))}))
-            else:
-                _stage(run_id, "pig", "SUCCEEDED", result=pig, technology_run_id=pig.get("run_id"), input_path=pig.get("input_hdfs_path"),
-                       output_path=pig.get("output_hdfs_path"), software_version=pig.get("pig_version"),
-                       manifest_path=str(BACKEND_ROOT / "data" / "pig" / "run-manifest.json"), record_count=pig.get("valid_record_count"))
-                pig_ok = True
-                if not get_run(run_id)["stages"]["hdfs"].get("software_version"):
-                    _update(run_id, lambda run: run["stages"]["hdfs"].update(software_version=pig.get("hadoop_version")))
+        mr_error = None if mapreduce_reused else next(outcome_iter)
+        pig_error = None if pig_reused else next(outcome_iter)
+        for name, error in (("mapreduce", mr_error), ("pig", pig_error)):
+            if error is not None:
+                _update(run_id, lambda run: run["error_details"].append({"stage": name, "error": _safe(str(error))}))
+        mapreduce_ok = mr_error is None
+        pig_ok = pig_error is None
         if not pig_ok:
             _stage(run_id, "spark", "SKIPPED", reason="Spark requires a successful Pig clean-output manifest")
         elif get_run(run_id)["stages"]["spark"]["status"] != "REUSED":
