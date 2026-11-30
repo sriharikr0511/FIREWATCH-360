@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ArrowRight, Clock3, Download, GitBranch, RefreshCw, Workflow } from 'lucide-react'
 import { API_BASE_URL } from '../services/api'
+import { show } from '../services/format'
 
 type Run = Record<string, any>
 type Lineage = { run_id: string; status: string; nodes: Run[]; manifests: Record<string, string> }
@@ -86,11 +87,11 @@ export default function LineageExplorer() {
             <header><span>{stageLabel[node.stage] || node.stage.replaceAll('_', ' ')}</span><b>{node.status}</b></header>
             <dl>
               <div><dt>Execution ID</dt><dd>{node.execution_id || '—'}</dd></div>
-              <div><dt>Records</dt><dd>{node.record_count ?? '—'}</dd></div>
+              <div><dt>Records</dt><dd>{show(node.record_count, '—')}</dd></div>
               <div><dt>Duration</dt><dd>{node.duration_seconds != null ? `${node.duration_seconds}s` : '—'}</dd></div>
-              <div><dt>Version</dt><dd>{node.software_version || '—'}</dd></div>
-              <div><dt>Input</dt><dd title={node.input_path || ''}>{node.input_path || '—'}</dd></div>
-              <div><dt>Output</dt><dd title={typeof node.output_path === 'string' ? node.output_path : JSON.stringify(node.output_path || '')}>{typeof node.output_path === 'string' ? node.output_path : node.output_path ? JSON.stringify(node.output_path) : '—'}</dd></div>
+              <div><dt>Version</dt><dd>{show(node.software_version, '—')}</dd></div>
+              <div><dt>Input</dt><dd title={show(node.input_path, '')}>{show(node.input_path, '—')}</dd></div>
+              <div><dt>Output</dt><dd title={show(node.output_path, '')}>{show(node.output_path, '—')}</dd></div>
               <div><dt>Completed</dt><dd>{node.processing_time ? new Date(node.processing_time).toLocaleString() : '—'}</dd></div>
             </dl>
           </article>

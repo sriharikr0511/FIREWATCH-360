@@ -32,6 +32,20 @@ def _safe(text: str) -> str:
     return _SECRET.sub(r"\1\2[REDACTED]", text)[-4000:]
 
 
+def _last_json_object(output: str) -> dict[str, Any]:
+    """Return the record a stage runner printed last, whether on one line or many."""
+    decoder = json.JSONDecoder()
+    # A top-level object starts at the beginning of a line; nested ones are indented.
+    for match in reversed(list(re.finditer(r"(?m)^\{", output))):
+        try:
+            value, _ = decoder.raw_decode(output, match.start())
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            return value
+    return {}
+
+
 def _read() -> dict[str, Any]:
     try:
         value = json.loads(MANIFEST.read_text(encoding="utf-8"))
@@ -360,16 +374,9 @@ def _command(run_id: str, name: str, script: Path, args: list[str] | None = None
         else:
             proc = subprocess.run([sys.executable, str(script), *(args or [])], cwd=ROOT, env=env,
                                   capture_output=True, text=True, timeout=timeout)
+        # Parse the whole output: a runner's record can be longer than the error excerpt.
+        parsed = _last_json_object(proc.stdout)
         stdout = proc.stdout[-12000:]
-        parsed: dict[str, Any] = {}
-        for line in reversed(stdout.splitlines()):
-            try:
-                candidate = json.loads(line)
-                if isinstance(candidate, dict):
-                    parsed = candidate
-                    break
-            except json.JSONDecodeError:
-                continue
         if proc.returncode:
             stderr = proc.stderr or ""
             if "execvpe(bash)" in stderr or "execvpe(/bin/bash)" in stderr:

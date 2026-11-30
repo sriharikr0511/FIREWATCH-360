@@ -73,6 +73,15 @@ These settings keep WSL running until it is shut down, so it keeps using memory 
 
 On Windows, `scripts/start-presentation.ps1` checks Hadoop and then starts the backend and dashboard.
 
+## Blank tabs after a run
+
+The **Pipeline** and **Execution History** tabs blanked the whole app once a run had completed.
+
+- The MapReduce, Pig and Spark runners print their results over several lines, but the backend read only single lines, so it saved empty values for those stages. It now reads the whole record.
+- Some of these values are grouped by job, which the pages could not display. The Pipeline, Data Lineage and Execution History tabs now show them as text.
+
+Restart the backend after pulling. Runs recorded earlier still show "Unavailable" for the MapReduce, Pig and Spark inputs and outputs. After this change, 59 Python tests passed on a clean copy and the dashboard built; the Java code is unchanged. The pages were checked against stored results, without a new pipeline run.
+
 ## Testing and known limitations
 
 All five stages succeeded in real runs with live NASA data, using Hadoop 3.5.0, Pig 0.18.0 and Spark 4.3.0. On a clean copy of the commit, 56 Python tests and 7 Java tests passed, and the dashboard built.

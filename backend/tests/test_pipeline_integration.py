@@ -69,6 +69,15 @@ def test_ingestion_count_is_kept_when_a_downstream_stage_fails(monkeypatch, tmp_
     assert pipeline_orchestrator.get_run(run["run_id"])["input_record_count"] == 42
 
 
+def test_stage_record_is_read_from_indented_runner_output():
+    record = {"run_id": "run-1", "output_records": {"grid": 3}, "jobs": {"grid": {"status": "SUCCEEDED"}},
+              "padding": ["x" * 100] * 200}
+    output = "log line {not json}\n" + json.dumps(record, indent=2) + "\n"
+    assert pipeline_orchestrator._last_json_object(output) == record
+    assert pipeline_orchestrator._last_json_object('noise\n{"status": "SUCCESS"}\n') == {"status": "SUCCESS"}
+    assert pipeline_orchestrator._last_json_object("no record here") == {}
+
+
 @pytest.mark.parametrize("parallel", ["true", "false"])
 def test_each_batch_stage_is_timed_when_it_finishes(monkeypatch, tmp_path, parallel):
     root = tmp_path / "pipeline"

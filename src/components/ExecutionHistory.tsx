@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Clock3, Download, History, RefreshCw, Search } from 'lucide-react'
 import { API_BASE_URL } from '../services/api'
+import { show } from '../services/format'
 
 type Row = {
   technology: 'Pipeline' | 'Hadoop' | 'Pig' | 'Spark'
@@ -8,7 +9,7 @@ type Row = {
   status: string
   started: string | null
   duration: number | null
-  records: number | null
+  records: number | string | null
   detail: string
 }
 
@@ -80,7 +81,7 @@ export default function ExecutionHistory() {
           status: run.status || 'UNKNOWN',
           started: run.completed_at || null,
           duration: run.duration_seconds ?? null,
-          records: run.output_records ?? null,
+          records: run.output_records ? show(run.output_records, '—') : null,
           detail: run.hadoop_version || 'MapReduce manifest',
         })
       }
