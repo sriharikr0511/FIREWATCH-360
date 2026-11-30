@@ -34,7 +34,8 @@ def run(spark: Any, observations: Any, output: str, minimum_count: int = 5, max_
     z=F.when(F.col("historical_stddev")>0,(F.col("current_count")-F.col("historical_mean"))/F.col("historical_stddev")).when(F.col("current_count")==F.col("historical_mean"),F.lit(0.0)).otherwise(F.lit(None).cast("double"))
     unusual=(F.col("baseline_days")>=ANOMALY_BASELINE_DAYS)&(F.col("current_count")>=F.lit(minimum_count))&(F.col("current_count")>F.col("historical_mean")+F.lit(ANOMALY_SIGMA)*F.col("historical_stddev"))
     status=F.when(F.col("baseline_days")<ANOMALY_BASELINE_DAYS,F.lit("INSUFFICIENT BASELINE")).when(unusual,F.lit("UNUSUAL ACTIVITY")).otherwise(F.lit("NORMAL ACTIVITY"))
-    classified=stats.withColumn("z_score",z).withColumn("anomaly_status",status).drop("day_number")
+    # Reused by two writes, an aggregate and the API summary: compute it once.
+    classified=stats.withColumn("z_score",z).withColumn("anomaly_status",status).drop("day_number").persist()
     unusual_rows=classified.filter(F.col("anomaly_status")=="UNUSUAL ACTIVITY")
     metric.outputs["daily_grid_status"]=write_parquet(classified,f"{root}/daily_grid_status")
     metric.outputs["unusual_activity"]=write_parquet(unusual_rows,f"{root}/unusual_activity")
@@ -42,5 +43,6 @@ def run(spark: Any, observations: Any, output: str, minimum_count: int = 5, max_
     latest=classified.agg(F.max("acq_date").alias("latest_date")).first().latest_date
     api_latest=classified.filter(F.col("acq_date")==F.lit(latest)).orderBy(F.when(F.col("anomaly_status")=="UNUSUAL ACTIVITY",0).otherwise(1),F.col("current_count").desc(),F.col("grid_cell_id")).limit(500)
     write_json_summary(api_latest,f"{output}/_api/anomalies/latest",500)
+    classified.unpersist()
     metric.status="SUCCEEDED"
     return metric

@@ -38,6 +38,14 @@ unit firewatch-hdfs-datanode "FIREWATCH HDFS DataNode" "$HADOOP_HOME/bin/hdfs da
 unit firewatch-yarn-resourcemanager "FIREWATCH YARN ResourceManager" "$HADOOP_HOME/bin/yarn resourcemanager"
 unit firewatch-yarn-nodemanager "FIREWATCH YARN NodeManager" "$HADOOP_HOME/bin/yarn nodemanager"
 
+# The setup script starts the daemons by hand. Stop those copies first, or the
+# services cannot bind their ports.
+export JAVA_HOME HADOOP_HOME
+for daemon in "yarn nodemanager" "yarn resourcemanager" "hdfs datanode" "hdfs namenode"; do
+  set -- $daemon
+  "$HADOOP_HOME/bin/$1" --daemon stop "$2" || true
+done
+
 systemctl daemon-reload
 systemctl enable --now firewatch-hdfs-namenode firewatch-hdfs-datanode \
                        firewatch-yarn-resourcemanager firewatch-yarn-nodemanager

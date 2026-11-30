@@ -2,41 +2,30 @@
 import csv
 import os
 import subprocess
+from pathlib import Path
 
 HDFS = os.environ.get("HDFS_BIN", "hdfs")
 
 def hdfs(*args):
     return subprocess.run([HDFS, "dfs", *args], check=True, text=True, capture_output=True)
 
-def part_files(path: str) -> list[str]:
-    result = hdfs("-ls", path)
-    files=[]
-    for line in result.stdout.splitlines():
-        cols=line.split()
-        if len(cols)>=8 and cols[0].startswith("-") and cols[-1].rsplit("/",1)[-1].startswith("part-"):
-            files.append(cols[-1])
-    return files
+def part_files(path: Path) -> list[Path]:
+    """Part files of one STORE directory that has been fetched from HDFS."""
+    return sorted(p for p in path.glob("part-*") if p.is_file())
 
-def count_rows(path: str) -> int:
-    files=part_files(path)
-    if not files: return 0
-    proc=subprocess.Popen([HDFS,"dfs","-cat",*files],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding="utf-8")
-    assert proc.stdout is not None
-    count=sum(1 for line in proc.stdout if line.strip())
-    _,err=proc.communicate()
-    if proc.returncode: raise RuntimeError(f"Could not inspect HDFS output {path}: {err.strip()}")
-    return count
-
-def sum_column(path: str, index: int) -> int:
-    files=part_files(path)
-    if not files: return 0
-    proc=subprocess.Popen([HDFS,"dfs","-cat",*files],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding="utf-8")
-    assert proc.stdout is not None
+def count_rows(path: Path) -> int:
     total=0
-    for row in csv.reader(proc.stdout):
-        if row and len(row)>index:
-            try: total+=int(float(row[index]))
-            except ValueError: pass
-    _,err=proc.communicate()
-    if proc.returncode: raise RuntimeError(f"Could not inspect HDFS output {path}: {err.strip()}")
+    for part in part_files(path):
+        with part.open(encoding="utf-8",errors="replace") as stream:
+            total+=sum(1 for line in stream if line.strip())
+    return total
+
+def sum_column(path: Path, index: int) -> int:
+    total=0
+    for part in part_files(path):
+        with part.open(encoding="utf-8",errors="replace",newline="") as stream:
+            for row in csv.reader(stream):
+                if len(row)>index:
+                    try: total+=int(float(row[index]))
+                    except ValueError: pass
     return total

@@ -61,25 +61,8 @@ cat > "$CONF/hdfs-site.xml" <<'XML'
 </configuration>
 XML
 
-cat > "$CONF/mapred-site.xml" <<'XML'
-<configuration>
-  <property><name>mapreduce.framework.name</name><value>yarn</value></property>
-  <property><name>mapreduce.application.classpath</name><value>{{HADOOP_MAPRED_HOME}}/share/hadoop/mapreduce/*,{{HADOOP_MAPRED_HOME}}/share/hadoop/mapreduce/lib/*</value></property>
-</configuration>
-XML
-
-cat > "$CONF/yarn-site.xml" <<'XML'
-<configuration>
-  <property><name>yarn.nodemanager.aux-services</name><value>mapreduce_shuffle</value></property>
-  <property><name>yarn.nodemanager.env-whitelist</name><value>JAVA_HOME,HADOOP_COMMON_HOME,HADOOP_HDFS_HOME,HADOOP_CONF_DIR,HADOOP_YARN_HOME,HADOOP_MAPRED_HOME</value></property>
-  <property><name>yarn.nodemanager.resource.memory-mb</name><value>2048</value></property>
-  <property><name>yarn.scheduler.maximum-allocation-mb</name><value>2048</value></property>
-  <property><name>yarn.nodemanager.pmem-check-enabled</name><value>false</value></property>
-  <property><name>yarn.nodemanager.vmem-check-enabled</name><value>false</value></property>
-  <property><name>yarn.nodemanager.local-dirs</name><value>/opt/hadoop-data/yarn-local</value></property>
-  <property><name>yarn.nodemanager.log-dirs</name><value>/opt/hadoop-data/yarn-log</value></property>
-</configuration>
-XML
+# YARN and MapReduce memory settings live in one place.
+bash "$(dirname "$(readlink -f "$0")")/scripts/tune-cluster.sh" --config-only
 
 echo "localhost" > "$CONF/workers"
 

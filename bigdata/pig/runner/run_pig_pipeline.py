@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the FIREWATCH Pig pipeline against HDFS in Hadoop MapReduce mode only."""
 from __future__ import annotations
-import json, os, shutil, subprocess, sys, uuid
+import json, os, shutil, subprocess, sys, tempfile, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from collect_pig_metrics import count_rows, sum_column, hdfs
@@ -46,6 +46,18 @@ def run(args:list[str],**kwargs):
     except subprocess.CalledProcessError as exc:
         detail=(exc.stderr or exc.stdout or str(exc)).strip()
         raise RuntimeError(f"Command {args[0]} failed: {detail}") from exc
+
+def legacy_collections_args(pig:str)->list[str]:
+    """Hadoop 3.5 dropped commons-collections 3, which Pig's multi-query jobs still load.
+
+    Pig ships the jar in a folder its launcher does not read, so put it on the
+    client classpath and send it to the tasks.
+    """
+    home=Path(os.environ.get("PIG_HOME") or Path(pig).resolve().parents[1])
+    jars=sorted((home/"lib"/"hadoop3-runtime").glob("commons-collections-3*.jar"))
+    if not jars: return []
+    os.environ["PIG_CLASSPATH"]=os.pathsep.join(filter(None,(str(jars[-1]),os.environ.get("PIG_CLASSPATH"))))
+    return [f"-Dpig.additional.jars={jars[-1]}"]
 
 def tail(path:Path, limit:int=5000)->str:
     try: return path.read_text(encoding="utf-8",errors="replace")[-limit:]
@@ -96,20 +108,27 @@ def main()->int:
         try: hdfs("-test","-e",output)
         except subprocess.CalledProcessError: pass
         else: raise RuntimeError(f"Refusing to overwrite existing HDFS output path {output}")
-        command=[shutil.which("pig"),"-x","mapreduce","-param",f"INPUT={INPUT}","-param",f"OUTPUT={output}","-f","scripts/firewatch_pipeline.pig"]
+        # -logfile keeps Pig's crash reports out of the source folder.
+        command=[shutil.which("pig"),*legacy_collections_args(shutil.which("pig")),"-x","mapreduce","-logfile",str(log.with_suffix(".error.log")),"-param",f"INPUT={INPUT}","-param",f"OUTPUT={output}","-f","scripts/firewatch_pipeline.pig"]
         with log.open("w",encoding="utf-8") as stream:
             proc=subprocess.run(command,cwd=PIG_ROOT,text=True,stdout=stream,stderr=subprocess.STDOUT)
         if proc.returncode: raise RuntimeError(f"Pig exited with status {proc.returncode}: {tail(log)}")
         hdfs_outputs={key:f"{output}/{rel}" for key,(rel,_) in OUTPUTS.items()}
-        counts={key:count_rows(path) for key,path in hdfs_outputs.items()}
-        # Empty analyses may have zero rows; every STORE directory must still exist.
-        for name,path in hdfs_outputs.items(): hdfs("-test","-d",path)
         local_root=DATA_ROOT/"runs"/run_id
-        for key in ("confidence_by_satellite","confidence_by_date","frp_by_band","frp_by_satellite","frp_by_date","day_night_by_grid","day_night_by_satellite","hotspots_top20"):
-            rel,_=OUTPUTS[key]; local=local_root/rel; local.parent.mkdir(parents=True,exist_ok=True)
-            hdfs("-get",hdfs_outputs[key],str(local))
-            run_info["outputs"][key]={"hdfs_path":hdfs_outputs[key],"local_path":str(Path("runs")/run_id/rel).replace("\\","/"),"record_count":counts[key],"schema":OUTPUTS[key][1]}
-        clean,invalid,dups=counts["clean_detections"],counts["invalid_records"],sum_column(hdfs_outputs["duplicates"],1)
+        # Fetch the whole output tree once and inspect it locally: a separate
+        # `hdfs` call (one JVM each) per directory added minutes to every run.
+        with tempfile.TemporaryDirectory() as scratch:
+            fetched=Path(scratch)/"output"
+            hdfs("-get",output,str(fetched))
+            # Empty analyses may have zero rows; every STORE directory must still exist.
+            absent=[rel for rel,_ in OUTPUTS.values() if not (fetched/rel).is_dir()]
+            if absent: raise RuntimeError("Pig did not create output directories: "+", ".join(absent))
+            counts={key:count_rows(fetched/rel) for key,(rel,_) in OUTPUTS.items()}
+            dups=sum_column(fetched/OUTPUTS["duplicates"][0],1)
+            for key in ("confidence_by_satellite","confidence_by_date","frp_by_band","frp_by_satellite","frp_by_date","day_night_by_grid","day_night_by_satellite","hotspots_top20"):
+                rel,_=OUTPUTS[key]; shutil.copytree(fetched/rel,local_root/rel)
+                run_info["outputs"][key]={"hdfs_path":hdfs_outputs[key],"local_path":str(Path("runs")/run_id/rel).replace("\\","/"),"record_count":counts[key],"schema":OUTPUTS[key][1]}
+        clean,invalid=counts["clean_detections"],counts["invalid_records"]
         run_info.update({"input_record_count":clean+invalid+dups,"valid_record_count":clean,"invalid_record_count":invalid,"duplicate_record_count":dups,"repeated_header_count":counts["repeated_headers"],"invalid_frp_count":counts["invalid_frp"],"high_confidence_count":counts["high_confidence_observations"],"frp_output_record_count":counts["frp_by_band"],"day_night_output_record_count":counts["day_night_by_grid"],"hotspot_output_record_count":counts["hotspots_top20"]})
         for op in ("data_cleaning","high_confidence_analysis","frp_distribution","day_night_analysis","high_intensity_hotspots"): run_info["operations"][op]={"status":"SUCCEEDED"}
         # `latest` is a replaceable convenience view; immutable run_id outputs remain untouched.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build and run the three FIREWATCH batch jobs strictly on Hadoop YARN."""
-import json, os, shutil, subprocess, sys, uuid
+import argparse, hashlib, json, os, shutil, subprocess, sys, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -12,7 +12,24 @@ PROJECT=ROOT/"bigdata"/"hadoop-mapreduce"
 DATA=ROOT/"backend"/"data"/"hadoop"
 HDFS_ROOT=os.environ.get("FIREWATCH_HDFS_ROOT","/firewatch")
 def command(args, cwd=None): return subprocess.run(args,cwd=cwd,capture_output=True,text=True,check=True)
-def main():
+def build_jar(mvn, jar):
+    """Run Maven only when the Java sources changed since the jar was built."""
+    digest=hashlib.sha256()
+    for source in [PROJECT/"pom.xml",*sorted((PROJECT/"src"/"main").rglob("*.java"))]:
+        digest.update(source.name.encode()); digest.update(source.read_bytes().replace(b"\r\n",b"\n"))
+    fingerprint=digest.hexdigest(); stamp=PROJECT/"target"/".firewatch-build"
+    if jar.is_file() and stamp.is_file() and stamp.read_text(encoding="utf-8")==fingerprint: return
+    # The analytical runner needs the current jar, not a test-suite run on
+    # every button click. CI and developers can run Maven tests separately.
+    command([mvn,"-DskipTests","package"],PROJECT)
+    stamp.parent.mkdir(parents=True,exist_ok=True); stamp.write_text(fingerprint,encoding="utf-8")
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    # The unified pipeline has already uploaded the landing files in its HDFS
+    # stage; it passes that stage's counts so the upload is not repeated.
+    parser.add_argument("--uploaded-files",type=int); parser.add_argument("--uploaded-records",type=int,default=0)
+    args=parser.parse_args(argv)
+    jar=PROJECT/"target"/"firewatch-hadoop-mapreduce-1.0.0-shaded.jar"
     bins={n:shutil.which(n) for n in ("java","mvn","hadoop","hdfs","yarn")}
     missing=[n for n,v in bins.items() if not v]
     if missing: print("Missing required Hadoop/YARN tools: "+", ".join(missing),file=sys.stderr); return 2
@@ -27,11 +44,12 @@ def main():
         if requested_uri and default_fs!=requested_uri: raise RuntimeError(f"FIREWATCH_HDFS_URI ({requested_uri}) does not match Hadoop fs.defaultFS ({default_fs})")
         nodes=command([bins["yarn"],"node","-list","-all"]).stdout
         if "Total Nodes: 0" in nodes or "RUNNING" not in nodes.upper(): raise RuntimeError("YARN has no RUNNING worker nodes")
-        # The analytical runner needs the current jar, not a test-suite run on
-        # every button click. CI and developers can run Maven tests separately.
-        command([bins["mvn"],"-DskipTests","package"],PROJECT)
-        upload=command([sys.executable,str(PROJECT/"scripts"/"upload_landing.py"),"--root",HDFS_ROOT],ROOT)
-        up=json.loads(upload.stdout.splitlines()[-1])
+        build_jar(bins["mvn"],jar)
+        if args.uploaded_files is None:
+            upload=command([sys.executable,str(PROJECT/"scripts"/"upload_landing.py"),"--root",HDFS_ROOT],ROOT)
+            up=json.loads(upload.stdout.splitlines()[-1])
+        else:
+            up={"files_uploaded":args.uploaded_files,"records_uploaded":args.uploaded_records}
     except (subprocess.CalledProcessError,RuntimeError,IndexError,json.JSONDecodeError) as e:
         detail=(getattr(e,"stderr",None) or getattr(e,"stdout",None) or str(e)).strip()
         print(f"YARN preflight/build/upload failed: {detail}",file=sys.stderr); return 2
@@ -41,7 +59,7 @@ def main():
     doc=json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {"runs":[]}; doc.setdefault("runs",[]).append(run)
     def save():
         temp=manifest.with_suffix(".tmp"); temp.write_text(json.dumps(doc,indent=2),encoding="utf-8"); temp.replace(manifest)
-    save(); jar=PROJECT/"target"/"firewatch-hadoop-mapreduce-1.0.0-shaded.jar"; ok=True
+    save(); ok=True
     for name in ("grid","satellite","hourly"):
         out=f"{HDFS_ROOT}/processed/hadoop/{name}/run={runid}"
         job={"status":"RUNNING","hdfs_output":out}; run["jobs"][name]=job; save()

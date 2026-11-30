@@ -68,7 +68,16 @@
           <artifactSet><includes>
             <include>org.apache.commons:commons-csv</include>
             <include>commons-io:commons-io</include>
+            <include>commons-codec:commons-codec</include>
           </includes></artifactSet>
+          <!-- Hadoop puts its own, older copies of these libraries first on the
+               task classpath. Renaming the bundled ones keeps the jobs on the
+               versions they were compiled against. -->
+          <relocations>
+            <relocation><pattern>org.apache.commons.csv</pattern><shadedPattern>com.firewatch.shaded.csv</shadedPattern></relocation>
+            <relocation><pattern>org.apache.commons.io</pattern><shadedPattern>com.firewatch.shaded.io</shadedPattern></relocation>
+            <relocation><pattern>org.apache.commons.codec</pattern><shadedPattern>com.firewatch.shaded.codec</shadedPattern></relocation>
+          </relocations>
           <transformers><transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
             <mainClass>com.firewatch.FirewatchDriver</mainClass>
           </transformer></transformers>

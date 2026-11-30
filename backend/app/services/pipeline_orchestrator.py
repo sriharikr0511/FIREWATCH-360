@@ -124,7 +124,8 @@ def _recover_abandoned_run() -> None:
         lock = json.loads(LOCK.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return
-    if _process_alive(lock.get("pid")):
+    # A lock that names no process cannot be proven abandoned, so it stays held.
+    if "pid" not in lock or _process_alive(lock["pid"]):
         return
     run_id = lock.get("run_id")
     doc = _read()
@@ -263,12 +264,29 @@ def _wsl_distro(wsl: str) -> str | None:
         return None
 
 
-def _command(run_id: str, name: str, script: Path, args: list[str] | None = None) -> dict[str, Any]:
+_YARN_APP_PATTERNS = {"mapreduce": "firewatch-(grid|satellite|hourly)", "pig": "PigLatin", "spark": "FIREWATCH-360-PySpark"}
+
+
+def _kill_yarn_apps(wsl_args: list[str], name: str) -> None:
+    """Stop a timed-out stage's YARN applications so they stop holding the node's memory."""
+    pattern = _YARN_APP_PATTERNS.get(name)
+    if not pattern:
+        return
+    command = ("yarn application -list 2>/dev/null | grep -E " + shlex.quote(pattern)
+               + " | awk '{print $1}' | xargs -r -n1 yarn application -kill")
+    try:
+        subprocess.run([*wsl_args, "--exec", "bash", "-lc", command], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _command(run_id: str, name: str, script: Path, args: list[str] | None = None,
+             *, wait_for_cluster: bool = True) -> dict[str, Any]:
     env = os.environ.copy()
     env["FIREWATCH_RUN_ID"] = run_id
     _stage(run_id, name, "RUNNING", command=str(script.relative_to(ROOT)))
     try:
-        timeout = int(env.get("FIREWATCH_STAGE_TIMEOUT", "7200"))
+        timeout = int(env.get("FIREWATCH_STAGE_TIMEOUT", "1800"))
         if os.name == "nt":
             wsl = shutil.which("wsl.exe")
             if not wsl:
@@ -280,7 +298,10 @@ def _command(run_id: str, name: str, script: Path, args: list[str] | None = None
                 return "/mnt/" + absolute.drive[0].lower() + absolute.as_posix()[2:]
             forwarded = {key: env[key] for key in ("FIREWATCH_RUN_ID", "FIREWATCH_HDFS_ROOT", "FIREWATCH_HDFS_URI",
                          "HADOOP_CONF_DIR", "SPARK_HOME", "PYSPARK_PYTHON", "FIREWATCH_SPARK_OUTPUT",
-                         "FIREWATCH_SPARK_GRID_RESOLUTION", "FIREWATCH_SPARK_MIN_ANOMALY_COUNT") if env.get(key)}
+                         "FIREWATCH_SPARK_GRID_RESOLUTION", "FIREWATCH_SPARK_MIN_ANOMALY_COUNT",
+                         "FIREWATCH_SPARK_DRIVER_MEMORY", "FIREWATCH_SPARK_EXECUTOR_MEMORY", "FIREWATCH_SPARK_EXECUTORS",
+                         "FIREWATCH_SPARK_EXECUTOR_CORES", "FIREWATCH_SPARK_SHUFFLE_PARTITIONS",
+                         "FIREWATCH_SPARK_YARN_ARCHIVE") if env.get(key)}
             # Hadoop's CLI cannot handle the space in paths like "FIREWATCH 360"
             # (local -put/-get reject them), so a space-free bind mount is used
             # when one is configured in WSL.
@@ -299,12 +320,13 @@ def _command(run_id: str, name: str, script: Path, args: list[str] | None = None
             command += "cd " + shlex.quote(root_path) + " && "
             # The WSL distribution restarts per session; systemd brings HDFS/YARN
             # back but the NameNode needs time to leave safe mode.
-            if name in {"hdfs", "mapreduce", "pig", "spark"}:
+            # Checked once per run (by the HDFS stage): each probe starts a JVM,
+            # and the stage runners repeat their own YARN preflight anyway.
+            if wait_for_cluster:
                 command += ("ready=0; for _ in $(seq 1 90); do "
                             "if hdfs dfsadmin -safemode get 2>/dev/null | grep -q 'Safe mode is OFF'; then ready=1; break; fi; "
                             "sleep 2; done; "
                             "if [ \"$ready\" -ne 1 ]; then echo 'HDFS did not leave safe mode within 180 seconds' >&2; exit 1; fi && ")
-            if name in {"mapreduce", "pig", "spark"}:
                 command += ("ready=0; for _ in $(seq 1 60); do "
                             "if yarn node -list -all 2>/dev/null | grep -q RUNNING; then ready=1; break; fi; "
                             "sleep 2; done; "
@@ -320,8 +342,16 @@ def _command(run_id: str, name: str, script: Path, args: list[str] | None = None
             distro = _wsl_distro(wsl)
             if distro:
                 wsl_args += ["-d", distro]
-            proc = subprocess.run([*wsl_args, "--exec", "bash", "-lc", command], cwd=ROOT,
-                                  capture_output=True, text=True, timeout=timeout)
+            try:
+                proc = subprocess.run([*wsl_args, "--exec", "bash", "-lc", command], cwd=ROOT,
+                                      capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                _kill_yarn_apps(wsl_args, name)
+                raise RuntimeError(
+                    f"The {name} stage did not finish within {timeout} seconds and its YARN jobs were stopped. "
+                    "Jobs stuck in ACCEPTED or at 0% usually mean YARN has too little memory: run "
+                    "scripts/tune-cluster.sh in WSL (see docs/HADOOP_SETUP.md)."
+                ) from exc
         else:
             proc = subprocess.run([sys.executable, str(script), *(args or [])], cwd=ROOT, env=env,
                                   capture_output=True, text=True, timeout=timeout)
@@ -422,11 +452,23 @@ async def execute(run_id: str, ingestion_service: IngestionService) -> None:
         # the same time. Spark still waits for Pig's clean-output manifest.
         mapreduce_reused = get_run(run_id)["stages"]["mapreduce"]["status"] == "REUSED"
         pig_reused = get_run(run_id)["stages"]["pig"]["status"] == "REUSED"
-        mapreduce_task = None if mapreduce_reused else asyncio.create_task(asyncio.to_thread(
-            _command, run_id, "mapreduce", ROOT / "bigdata" / "hadoop-mapreduce" / "scripts" / "run_mapreduce.py"))
-        pig_task = None if pig_reused else asyncio.create_task(asyncio.to_thread(
-            _command, run_id, "pig", ROOT / "bigdata" / "pig" / "runner" / "run_pig_pipeline.py"))
-        outcomes = await asyncio.gather(*(task for task in (mapreduce_task, pig_task) if task), return_exceptions=True)
+        # If HDFS was reused from an earlier run, nothing has checked the cluster yet.
+        wait_for_cluster = get_run(run_id)["stages"]["hdfs"]["status"] == "REUSED"
+        upload_counts = ["--uploaded-files", str(uploaded.get("files_uploaded", 0)),
+                         "--uploaded-records", str(uploaded.get("records_uploaded", 0))]
+        mapreduce_task = None if mapreduce_reused else asyncio.to_thread(
+            _command, run_id, "mapreduce", ROOT / "bigdata" / "hadoop-mapreduce" / "scripts" / "run_mapreduce.py",
+            upload_counts, wait_for_cluster=wait_for_cluster)
+        pig_task = None if pig_reused else asyncio.to_thread(
+            _command, run_id, "pig", ROOT / "bigdata" / "pig" / "runner" / "run_pig_pipeline.py",
+            wait_for_cluster=wait_for_cluster)
+        branches = [task for task in (mapreduce_task, pig_task) if task]
+        # On a machine short of memory the two branches slow each other down more
+        # than they save, so they can be run one after the other.
+        if os.environ.get("FIREWATCH_PARALLEL_BRANCHES", "true").strip().lower() in {"0", "false", "no"}:
+            outcomes = [(await asyncio.gather(branch, return_exceptions=True))[0] for branch in branches]
+        else:
+            outcomes = await asyncio.gather(*branches, return_exceptions=True)
         outcome_iter = iter(outcomes)
         mr = get_run(run_id)["stages"]["mapreduce"].get("result", {}) if mapreduce_reused else next(outcome_iter)
         pig = get_run(run_id)["stages"]["pig"].get("result", {}) if pig_reused else next(outcome_iter)
@@ -455,7 +497,8 @@ async def execute(run_id: str, ingestion_service: IngestionService) -> None:
             _stage(run_id, "spark", "SKIPPED", reason="Spark requires a successful Pig clean-output manifest")
         elif get_run(run_id)["stages"]["spark"]["status"] != "REUSED":
             try:
-                spark = await asyncio.to_thread(_command, run_id, "spark", ROOT / "bigdata" / "spark" / "runner" / "spark_runner.py", ["--run-id", run_id])
+                spark = await asyncio.to_thread(_command, run_id, "spark", ROOT / "bigdata" / "spark" / "runner" / "spark_runner.py", ["--run-id", run_id],
+                                                wait_for_cluster=wait_for_cluster and pig_reused)
                 _stage(run_id, "spark", "SUCCEEDED", result=spark, technology_run_id=spark.get("run_id"),
                        input_path=spark.get("input_hdfs_path"), output_path=spark.get("output_hdfs_path"),
                        software_version=spark.get("spark_version"), manifest_path=str(BACKEND_ROOT / "data" / "spark" / "run-manifest.json"),

@@ -63,6 +63,24 @@ Create Linux-local directories such as `$HOME/hadoop-data/namenode` and `$HOME/h
 </configuration>
 ```
 
+### Memory sizing (required)
+
+The two snippets above only select YARN; they do not size it. A small NodeManager with Hadoop's default container sizes lets one ApplicationMaster take the whole node, so no map task ever starts and the stage hangs. With Hadoop at `/opt/hadoop-3.5.0` (or with `HADOOP_HOME` set in `/etc/profile.d/firewatch-bigdata.sh`), run this from the project folder in WSL:
+
+```bash
+sudo bash scripts/tune-cluster.sh
+```
+
+It rewrites `mapred-site.xml` and `yarn-site.xml`, allows two ApplicationMasters at once (MapReduce and Pig run side by side), limits the daemon heaps, restarts the four services and uploads the Spark jars to `/firewatch/spark/` so each Spark run does not upload them again. Run it again after installing or upgrading Spark.
+
+On a machine with 8 GB of RAM, give WSL more than its default half by creating `%UserProfile%\.wslconfig` and then running `wsl --shutdown`:
+
+```ini
+[wsl2]
+memory=5GB
+swap=4GB
+```
+
 Set `JAVA_HOME` in `$HADOOP_HOME/etc/hadoop/hadoop-env.sh`. Format the NameNode **only for a brand-new cluster with an empty namenode directory**:
 
 ```bash
@@ -93,7 +111,7 @@ export FIREWATCH_HDFS_ROOT=/firewatch
 python3 bigdata/hadoop-mapreduce/scripts/run_mapreduce.py
 ```
 
-The runner checks Java/Maven/Hadoop/HDFS/YARN, requires `mapreduce.framework.name=yarn` and at least one running YARN node, builds and tests the Java package, uploads the existing normalized landing CSVs, and launches grid, satellite, and hourly jobs. It refuses to overwrite existing outputs. Inspect outputs and HDFS upload manifest with:
+The runner checks Java/Maven/Hadoop/HDFS/YARN, requires `mapreduce.framework.name=yarn` and at least one running YARN node, builds the Java package when its sources have changed (without running its tests), uploads the existing normalized landing CSVs, and launches grid, satellite, and hourly jobs. It refuses to overwrite existing outputs. Inspect outputs and HDFS upload manifest with:
 
 ```bash
 hdfs dfs -cat '/firewatch/processed/hadoop/grid/run=*/part-*'
@@ -106,6 +124,8 @@ The JSON run history is written to `backend/data/hadoop/run-manifest.json`; down
 
 - `wsl` access denied: enable WSL/virtualization in Windows features and launch Ubuntu with an account allowed to use it; the project runner cannot fix a Windows-level WSL permission issue.
 - No YARN nodes: check `yarn-site.xml`, start the ResourceManager and NodeManager, and inspect `$HADOOP_HOME/logs`.
+- Jobs stay `ACCEPTED`, sit at `map 0%`, or Spark logs "Initial job has not accepted any resources": YARN is out of memory. Run `sudo bash scripts/tune-cluster.sh`, then check `yarn application -list` for old applications and stop them with `yarn application -kill <id>`.
+- `$'\r': command not found` from a `.sh` file: it was checked out with Windows line endings. `.gitattributes` prevents this for new checkouts; fix an old one with `sed -i 's/\r$//' <file>`.
 - Local mode refused: ensure `mapreduce.framework.name=yarn` resolves from `hdfs getconf -confKey mapreduce.framework.name`.
 - Missing Hadoop classes: use matching Hadoop 3.5.0 client binaries/configuration and cluster libraries.
 - HDFS upload failure: verify `hdfs dfs -ls /`, permissions, and that `FIREWATCH_HDFS_URI` matches `fs.defaultFS`.

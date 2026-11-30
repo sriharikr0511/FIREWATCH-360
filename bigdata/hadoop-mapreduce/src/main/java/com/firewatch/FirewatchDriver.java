@@ -9,6 +9,7 @@ import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.Job;
 import org.apache.hadoop.mapreduce.Mapper;
+import org.apache.hadoop.mapreduce.lib.input.CombineTextInputFormat;
 import org.apache.hadoop.mapreduce.lib.input.FileInputFormat;
 import org.apache.hadoop.mapreduce.lib.output.FileOutputFormat;
 import org.apache.hadoop.mapreduce.lib.output.TextOutputFormat;
@@ -24,6 +25,8 @@ public class FirewatchDriver extends Configured implements Tool {
     static final String GRID_HEADER = "grid_latitude,grid_longitude,grid_center_latitude,grid_center_longitude,detection_count,high_confidence_count,frp_valid_count,average_frp_mw,maximum_frp_mw,day_count,night_count";
     static final String SATELLITE_HEADER = "source,detection_count,high_confidence_count,average_frp_mw,maximum_frp_mw,day_count,night_count";
     static final String HOURLY_HEADER = "acquisition_hour_utc,detection_count,high_confidence_count,average_frp_mw,maximum_frp_mw";
+
+    private static final long MAX_SPLIT_BYTES = 128L * 1024 * 1024;
 
     @Override public int run(String[] args) throws Exception {
         if (args.length != 3) {
@@ -69,6 +72,12 @@ public class FirewatchDriver extends Configured implements Tool {
         job.setOutputValueClass(Text.class);
         job.setOutputFormatClass(TextOutputFormat.class);
         job.setNumReduceTasks(1);
+        // Landing data is many small files under source=/acq_date= folders. Read
+        // them recursively and pack them into a few splits, instead of paying for
+        // one YARN container per file.
+        job.setInputFormatClass(CombineTextInputFormat.class);
+        CombineTextInputFormat.setMaxInputSplitSize(job, MAX_SPLIT_BYTES);
+        FileInputFormat.setInputDirRecursive(job, true);
         FileInputFormat.addInputPath(job, input);
         FileOutputFormat.setOutputPath(job, output);
 

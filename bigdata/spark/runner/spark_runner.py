@@ -45,24 +45,52 @@ def resolve_pig_input()->tuple[str,str,dict|None]:
     return f"{path.rstrip('/')}/clean_detections","HDFS latest-successful-run marker",data
 
 def list_part_files(path:str)->list[str]:
-    output=command([shutil.which("hdfs") or "hdfs","dfs","-ls",path]).stdout
+    output=command([shutil.which("hdfs") or "hdfs","dfs","-ls",path],timeout=60).stdout
     return [cols[-1] for line in output.splitlines() if len(cols:=line.split())>=8 and cols[0].startswith("-") and cols[-1].rsplit("/",1)[-1].startswith("part-")]
 
 def validate_pig_input(path:str)->int:
     parts=list_part_files(path)
     if not parts: raise RuntimeError(f"No Pig part files found at {path}")
+    # All parts come from one STORE statement, so one non-empty part proves the
+    # layout; Spark itself rejects malformed rows. Reading every part in full
+    # cost one JVM and a complete download per file.
     for part in parts:
         proc=subprocess.Popen([shutil.which("hdfs") or "hdfs","dfs","-cat",part],stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         assert proc.stdout is not None
         first=proc.stdout.readline().decode("utf-8",errors="replace").rstrip("\r\n")
-        for _ in proc.stdout: pass
-        _,err=proc.communicate()
-        if proc.returncode: raise RuntimeError(f"Could not read Pig output file {part}: {err.decode(errors='replace')}")
-        if not first: continue
+        if not first:
+            _,err=proc.communicate()
+            if proc.returncode: raise RuntimeError(f"Could not read Pig output file {part}: {err.decode(errors='replace')}")
+            continue
+        proc.kill(); proc.communicate()
         row=next(csv.reader([first]))
         if len(row)!=len(PIG_COLUMNS) or row[0].strip().lower()=="id":
             raise RuntimeError(f"Pig output {part} does not match the {len(PIG_COLUMNS)}-field headerless CSV contract ({len(row)} fields observed)")
+        break
     return len(parts)
+
+def yarn_confs()->list[str]:
+    """Executor sizing for the single-node cluster set up by scripts/tune-cluster.sh.
+
+    Spark's defaults (two 1 GB executors, 200 shuffle partitions) either never
+    get scheduled on a small node or spend most of their time on empty tasks.
+    """
+    settings={
+        "spark.driver.memory":os.environ.get("FIREWATCH_SPARK_DRIVER_MEMORY","1g"),
+        "spark.executor.memory":os.environ.get("FIREWATCH_SPARK_EXECUTOR_MEMORY","768m"),
+        "spark.executor.instances":os.environ.get("FIREWATCH_SPARK_EXECUTORS","1"),
+        "spark.executor.cores":os.environ.get("FIREWATCH_SPARK_EXECUTOR_CORES","2"),
+        "spark.yarn.am.memory":"512m",
+        "spark.dynamicAllocation.enabled":"false",
+        "spark.sql.shuffle.partitions":os.environ.get("FIREWATCH_SPARK_SHUFFLE_PARTITIONS","8"),
+    }
+    # Without an archive every submit uploads several hundred MB of Spark jars.
+    archive=os.environ.get("FIREWATCH_SPARK_YARN_ARCHIVE",f"{os.environ.get('FIREWATCH_HDFS_ROOT','/firewatch').rstrip('/')}/spark/spark-jars-4.3.0.zip")
+    try:
+        command([shutil.which("hdfs") or "hdfs","dfs","-test","-e",archive])
+        settings["spark.yarn.archive"]="hdfs://"+archive if archive.startswith("/") else archive
+    except subprocess.CalledProcessError: pass
+    return [part for key,value in settings.items() for part in ("--conf",f"{key}={value}")]
 
 def main(argv:list[str]|None=None)->int:
     p=argparse.ArgumentParser(description=__doc__)
@@ -129,7 +157,7 @@ def main(argv:list[str]|None=None)->int:
         result_file=DATA_ROOT/"driver-results"/f"{run_id}.json"; result_file.parent.mkdir(parents=True,exist_ok=True)
         script=SPARK_ROOT/"jobs"/"run_spark_pipeline.py"
         submit=[tools["spark-submit"],"--master",args.master]
-        if args.master=="yarn": submit += ["--deploy-mode","client"]
+        if args.master=="yarn": submit += ["--deploy-mode","client",*yarn_confs()]
         submit += ["--conf","spark.sql.session.timeZone=UTC","--conf","spark.sql.adaptive.enabled=true",str(script),"--run-id",run_id,"--input-path",input_path,"--output-path",run["output_hdfs_path"],"--result-file",str(result_file),"--master",args.master,"--hadoop-version",hadoop_version,"--grid-resolution",str(args.grid_resolution),"--min-anomaly-count",str(args.min_anomaly_count),"--max-history-days",str(args.max_history_days),"--partitions",str(args.partitions)]
         if args.start_date: submit += ["--start-date",args.start_date]
         if args.end_date: submit += ["--end-date",args.end_date]
@@ -138,13 +166,16 @@ def main(argv:list[str]|None=None)->int:
         run.update({k:v for k,v in driver_result.items() if k!="run_id"})
         if completed.returncode or driver_result.get("execution_status")!="SUCCEEDED":
             raise RuntimeError(driver_result.get("error_message") or f"spark-submit failed ({completed.returncode}): {log.read_text(encoding='utf-8',errors='replace')[-4000:]}")
+        # One recursive listing covers every output directory.
+        listing=command([tools["hdfs"],"dfs","-ls","-R",run["output_hdfs_path"]],timeout=120).stdout
+        entries=[cols[-1] for line in listing.splitlines() if len(cols:=line.split())>=8]
         for rel,(job_key,output_key) in OUTPUT_DIRS.items():
             path=f"{run['output_hdfs_path']}/{rel}"
-            command([tools["hdfs"],"dfs","-test","-d",path])
-            parts=list_part_files(path)
+            names=[entry.split(f"/{rel}/",1)[1] for entry in entries if f"/{rel}/" in entry]
+            if not names: raise RuntimeError(f"Spark output directory is missing or empty: {path}")
             expected=int(driver_result["jobs"][job_key]["outputs"][output_key])
-            if expected>0 and not parts: raise RuntimeError(f"Spark output has no Parquet part files: {path}")
-            if expected==0: command([tools["hdfs"],"dfs","-test","-e",path+"/_SUCCESS"])
+            if expected>0 and not any(name.startswith("part-") for name in names): raise RuntimeError(f"Spark output has no Parquet part files: {path}")
+            if expected==0 and "_SUCCESS" not in names: raise RuntimeError(f"Spark output is not marked complete: {path}")
         api_path=f"{run['output_hdfs_path']}/_api"
         local_api=DATA_ROOT/"runs"/run_id/"api"; local_api.parent.mkdir(parents=True,exist_ok=True)
         command([tools["hdfs"],"dfs","-get",api_path,str(local_api)])
