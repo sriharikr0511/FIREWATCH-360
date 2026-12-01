@@ -178,7 +178,8 @@ def main(argv:list[str]|None=None)->int:
             if expected==0 and "_SUCCESS" not in names: raise RuntimeError(f"Spark output is not marked complete: {path}")
         api_path=f"{run['output_hdfs_path']}/_api"
         local_api=DATA_ROOT/"runs"/run_id/"api"; local_api.parent.mkdir(parents=True,exist_ok=True)
-        command([tools["hdfs"],"dfs","-get",api_path,str(local_api)])
+        # A few small files, but starting the Hadoop client alone can pass 20 s on a busy machine.
+        command([tools["hdfs"],"dfs","-get",api_path,str(local_api)],timeout=120)
         run["api_local_path"]=str(Path("runs")/run_id/"api").replace("\\","/")
         run["execution_status"]="SUCCEEDED"
     except Exception as exc:

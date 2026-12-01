@@ -15,6 +15,7 @@ The first real run exposed failures in MapReduce, Pig and Spark. The likely caus
 | Pig jobs reported as failed | Job history server was never started | Tuning script installs and starts it | Real run |
 | Pig job fails | Hadoop 3.5 no longer includes `commons-collections` 3 | Pig runner loads the copy shipped with Pig | Real run |
 | Spark fails | A misplaced bracket misnamed the grid columns | Bracket corrected in `transformations.py` | Real run |
+| Spark marked failed after all its jobs succeeded | Downloading the result summaries was limited to 20 seconds | Limit raised to 120 seconds in `spark_runner.py` (1 December) | Real run |
 | Services script clashes with running daemons | Setup had already started the same daemons | Script stops them first | Reading the scripts |
 | MapReduce input in nested folders | Recursive reading was not enabled | Recursive input, small files combined | Reading the code |
 | Shell scripts break on Windows checkouts | Windows line endings | `.gitattributes` keeps Linux line endings | Checking the checkout |
